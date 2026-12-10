@@ -1,23 +1,25 @@
 name: Build iOS IPA
 on:
   workflow_dispatch:
-  push:
-    branches: [ main, master ]
 jobs:
   build-ios:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-apple-ios
+      - name: Add iOS target to active Rust toolchain
+        run: rustup target add aarch64-apple-ios
       - run: brew install xcodegen
-      - name: Patch Cargo.toml
+      - name: Patch Cargo.toml cleanly
         run: |
           python3 -c '
+          import re
           with open("Cargo.toml", "r") as f: data = f.read()
-          if "staticlib" not in data:
-              data = data.replace("[lib]", "[lib]\ncrate-type = [\"staticlib\", \"rlib\"]") if "[lib]" in data else data + "\n[lib]\ncrate-type = [\"staticlib\", \"rlib\"]\n"
+          if re.search(r"crate-type\s*=", data):
+              data = re.sub(r"crate-type\s*=\s*\[.*?\]", "crate-type = [\"staticlib\", \"rlib\"]", data, count=1, flags=re.S)
+          elif "[lib]" in data:
+              data = data.replace("[lib]", "[lib]\ncrate-type = [\"staticlib\", \"rlib\"]", 1)
+          else:
+              data += "\n[lib]\ncrate-type = [\"staticlib\", \"rlib\"]\n"
           with open("Cargo.toml", "w") as f: f.write(data)
           '
       - run: cargo build --release --target aarch64-apple-ios
