@@ -4,12 +4,15 @@ on:
 jobs:
   build-ios:
     runs-on: macos-latest
+    env:
+      CARGO_PROFILE_RELEASE_LTO: "false"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
     steps:
       - uses: actions/checkout@v4
       - name: Add iOS target to active Rust toolchain
         run: rustup target add aarch64-apple-ios
       - run: brew install xcodegen
-      - name: Patch Cargo.toml cleanly
+      - name: Patch Cargo.toml and src/lib.rs for iOS
         run: |
           python3 -c '
           import re
@@ -18,15 +21,19 @@ jobs:
               data = re.sub(r"crate-type\s*=\s*\[.*?\]", "crate-type = [\"staticlib\", \"rlib\"]", data, count=1, flags=re.S)
           elif "[lib]" in data:
               data = data.replace("[lib]", "[lib]\ncrate-type = [\"staticlib\", \"rlib\"]", 1)
-          else:
-              data += "\n[lib]\ncrate-type = [\"staticlib\", \"rlib\"]\n"
           with open("Cargo.toml", "w") as f: f.write(data)
+
+          with open("src/lib.rs", "r") as f: lib = f.read()
+          if "ios_main" not in lib:
+              lib += "\n#[unsafe(no_mangle)]\npub extern \"C\" fn ios_main() {\n    let _ = start_from_cli();\n}\n"
+          with open("src/lib.rs", "w") as f: f.write(lib)
           '
-      - run: cargo build --release --target aarch64-apple-ios
+      - name: Build Rust static library for iOS
+        run: cargo build --lib --release --target aarch64-apple-ios
       - name: Generate Xcode Project
         run: |
           mkdir -p ios_wrapper
-          printf '#import <UIKit/UIKit.h>\nextern int main_rs(void);\nint main(int argc, char * argv[]) { @autoreleasepool { return main_rs(); } }\n' > ios_wrapper/main.m
+          printf '#import <UIKit/UIKit.h>\nextern void ios_main(void);\nint main(int argc, char * argv[]) { @autoreleasepool { ios_main(); return 0; } }\n' > ios_wrapper/main.m
           cat << 'EOF' > ios_wrapper/project.yml
           name: TorchClient
           options:
@@ -42,7 +49,7 @@ jobs:
                   PRODUCT_BUNDLE_IDENTIFIER: com.torchclient.ios
                   GENERATE_INFOPLIST_FILE: YES
                   LIBRARY_SEARCH_PATHS: "$(inherited) $(PROJECT_DIR)/../target/aarch64-apple-ios/release"
-                  OTHER_LDFLAGS: "$(inherited) -ltorch_client -framework Metal -framework QuartzCore -framework UIKit -framework Foundation -framework CoreGraphics -framework AudioToolbox -framework GameController"
+                  OTHER_LDFLAGS: "$(inherited) -ltorch_client -framework Metal -framework QuartzCore -framework UIKit -framework Foundation -framework CoreGraphics -framework AudioToolbox -framework GameController -framework CoreHaptics -framework Security -framework SystemConfiguration"
                   CODE_SIGNING_ALLOWED: NO
           EOF
           cd ios_wrapper && xcodegen generate
