@@ -1,0 +1,55 @@
+name: Build iOS IPA
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+jobs:
+  build-ios:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+      - run: brew install xcodegen
+      - name: Patch Cargo.toml
+        run: |
+          python3 -c '
+          with open("Cargo.toml", "r") as f: data = f.read()
+          if "staticlib" not in data:
+              data = data.replace("[lib]", "[lib]\ncrate-type = [\"staticlib\", \"rlib\"]") if "[lib]" in data else data + "\n[lib]\ncrate-type = [\"staticlib\", \"rlib\"]\n"
+          with open("Cargo.toml", "w") as f: f.write(data)
+          '
+      - run: cargo build --release --target aarch64-apple-ios
+      - name: Generate Xcode Project
+        run: |
+          mkdir -p ios_wrapper
+          printf '#import <UIKit/UIKit.h>\nextern int main_rs(void);\nint main(int argc, char * argv[]) { @autoreleasepool { return main_rs(); } }\n' > ios_wrapper/main.m
+          cat << 'EOF' > ios_wrapper/project.yml
+          name: TorchClient
+          options:
+            bundleIdPrefix: com.torchclient
+          targets:
+            TorchClient:
+              type: application
+              platform: iOS
+              deploymentTarget: "16.0"
+              sources: [main.m]
+              settings:
+                base:
+                  PRODUCT_BUNDLE_IDENTIFIER: com.torchclient.ios
+                  GENERATE_INFOPLIST_FILE: YES
+                  LIBRARY_SEARCH_PATHS: "$(inherited) $(PROJECT_DIR)/../target/aarch64-apple-ios/release"
+                  OTHER_LDFLAGS: "$(inherited) -ltorch_client -framework Metal -framework QuartzCore -framework UIKit -framework Foundation -framework CoreGraphics -framework AudioToolbox -framework GameController"
+                  CODE_SIGNING_ALLOWED: NO
+          EOF
+          cd ios_wrapper && xcodegen generate
+      - name: Build Unsigned IPA
+        run: |
+          cd ios_wrapper
+          xcodebuild -project TorchClient.xcodeproj -scheme TorchClient -sdk iphoneos -configuration Release CONFIGURATION_BUILD_DIR=build CODE_SIGNING_ALLOWED=NO
+          mkdir -p Payload && cp -r build/TorchClient.app Payload/ && zip -r ../TorchClient-iOS.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: torch-client-ios
+          path: TorchClient-iOS.ipa
